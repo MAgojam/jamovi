@@ -4,7 +4,7 @@ import I18ns from '../../common/i18n';
 import { determFormat } from '../../common/formatting';
 import { format } from '../../common/formatting';
 import { INumberFormat } from '../../common/formatting';
-import { richMarkdown } from '../../common/htmlelementcreator';
+import { richMarkdown, url as usableUrl } from '../../common/htmlelementcreator';
 
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyz';
 
@@ -570,10 +570,11 @@ function noticeBox(type: number): number {
 // link dialog) would otherwise resolve as a path relative to wherever the
 // document ends up -- the exported file on disk, or the app's own page --
 // rather than the external site intended, so it's given one explicitly.
-// fragments (#x) and root-relative paths (/x) are left as they are
+// fragments (#x) and root-relative paths (/x) are left as they are. '' is no
+// link, for an address that isn't of a page or an email
 function normalizeUrl(url: string): string {
     if (/^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith('#') || url.startsWith('/'))
-        return url;
+        return usableUrl(url);
     return `https://${ url }`;
 }
 
@@ -689,6 +690,9 @@ function html2Paragraphs(content: string | Node[]): Array<IParagraph> {
             return;
 
         const element = node as Element;
+        if (element.matches('script, style'))
+            return;
+
         const tag = element.tagName;
         [ inline, block ] = deriveElementAttrs(element, inline, block);
 
@@ -758,6 +762,9 @@ function html2Elements(content: string): Array<IElement> {
             return;
 
         const element = node as Element;
+        if (element.matches('script, style'))
+            return;
+
         const tag = element.tagName;
         [ inline, block ] = deriveElementAttrs(element, inline, block);
 

@@ -16,6 +16,7 @@ from .exceptions import FileFormatNotSupportedError
 from ..sessionfiles import SessionFiles
 from ..sessionfiles import STORED_EXTS
 from ..sessionfiles import is_file_id
+from ..webhandlers import path_within
 
 from jamovi.core import ColumnType
 from jamovi.core import DataType
@@ -241,20 +242,19 @@ def write(project, path, prog_cb, html=None, is_template=False):
                     if not session_files.exists(file_id):
                         log.error(f"Unable to include file '{ file_id }'")
                         continue
-                    entry = '{:02} {}/files/{}'.format(analysis.id, analysis.name, file_id)
+                    entry = f'{ analysis.dir_name }/files/{ file_id }'
                     _unused, ext = os.path.splitext(file_id)
                     compress = zipfile.ZIP_STORED if ext.lower() in STORED_EXTS else zipfile.ZIP_DEFLATED
                     zip.write(session_files.path(file_id), entry, compress)
                     files_written.add(file_id)
-            analysis_dir = '{:02} {}/analysis'.format(analysis.id, analysis.name)
-            zip.writestr(analysis_dir, analysis.serialize(strip_content=is_template, files=files_written), zipfile.ZIP_DEFLATED)
+            zip.writestr(f'{ analysis.dir_name }/analysis', analysis.serialize(strip_content=is_template, files=files_written), zipfile.ZIP_DEFLATED)
             resources += analysis.resources
 
         for rel_path in resources:
-            try:
-                abs_path = os.path.join(project.instance_path, rel_path)
+            abs_path = path_within(project.instance_path, rel_path)
+            if abs_path is not None and os.path.isfile(abs_path):
                 zip.write(abs_path, rel_path)
-            except FileNotFoundError:
+            else:
                 log.error(f"Unable to include resource '{ rel_path }'")
 
         # if data.embedded_path is not '':

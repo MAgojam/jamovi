@@ -7,6 +7,7 @@ import re
 import json
 import logging
 import threading
+import socket
 import asyncio
 from asyncio import create_task
 from urllib.parse import urlparse, quote
@@ -22,7 +23,7 @@ from .appinfo import app_info
 from jamovi.core import Dirs
 from .i18n import _
 from .webhandlers import make_single_file_handler, make_static_dir_handler
-from .webhandlers import make_forward, make_host_dispatch_middleware
+from .webhandlers import make_forward, make_host_dispatch_middleware, path_within
 from .uploads import read_upload_form, UploadTooLargeError
 from .sessionfiles import TooLargeError
 from .exceptions import FileExistsException, UserException
@@ -61,6 +62,16 @@ def content_disposition(filename: str) -> str:
 def _opened(instance_id: str) -> str:
     # the last line of a successful open
     return json.dumps({ 'status': 'OK', 'instanceId': instance_id }) + '\n'
+
+
+async def _listen(runner: web.AppRunner, host: str, port: int) -> None:
+    if host == '' and port == 0:
+        # asyncio would pick one port for ipv4, and another for ipv6. we only
+        # announce one, so it has to be the same for both
+        with socket.socket() as sock:
+            sock.bind((host, port))
+            port = sock.getsockname()[1]
+    await web.TCPSite(runner, host, port).start()
 
 
 class _Handlers:
@@ -411,6 +422,10 @@ class _Handlers:
             return web.Response(status=404, content_type='text/html',
                 text=f'<h1>404</h1>instance {instance_id} could not be found')
 
+        resource_path = path_within(instance.instance_path, resource_id)
+        if resource_path is None:
+            return web.Response(status=404, content_type='text/html', text='<h1>404</h1>')
+
         ct, enc = mimetypes.guess_type(resource_id)
         headers = {}
         if enc:
@@ -421,7 +436,9 @@ class _Handlers:
             headers['X-Accel-Redirect'] = f'/{xaccel_root}/{instance_id}/{resource_id}'
             return web.Response(content_type=ct or 'application/octet-stream', headers=headers)
 
-        resource_path = instance.get_path_to_resource(resource_id)
+        if not os.path.isfile(resource_path):
+            return web.Response(status=404, content_type='text/html', text='<h1>404</h1>')
+
         headers['Cache-Control'] = 'private, no-cache, must-revalidate, max-age=0'
         with open(resource_path, 'rb') as f:
             body = f.read()
@@ -440,10 +457,9 @@ class _Handlers:
         analysis = instance.analyses.get(int(analysis_id))
         module_name = analysis.ns
         module_path = self._session.modules.get(module_name).path
-        asset_path = os.path.join(module_path, 'R', analysis.ns, path)
-
-        if not asset_path.startswith(module_path):
-            return web.Response(status=403, content_type='text/html', text='<h1>403</h1>verboten')
+        asset_path = path_within(os.path.join(module_path, 'R', analysis.ns), path)
+        if asset_path is None or not os.path.isfile(asset_path):
+            return web.Response(status=404, content_type='text/html', text='<h1>404</h1>')
 
         ct, enc = mimetypes.guess_type(asset_path)
         headers = {'Cache-Control': 'private, no-cache, must-revalidate, max-age=0'}
@@ -459,7 +475,9 @@ class _Handlers:
         code = request.match_info['code']
         try:
             module_path = self._session.modules.get(module_name).path
-            defn_path = os.path.join(module_path, 'R', module_name, 'i18n', f'{code}.json')
+            defn_path = path_within(os.path.join(module_path, 'R', module_name, 'i18n'), f'{code}.json')
+            if defn_path is None:
+                raise FileNotFoundError(code)
             with open(defn_path, 'rb') as f:
                 body = f.read()
         except (KeyError, FileNotFoundError) as e:
@@ -907,7 +925,7 @@ class Server:
                 r = web.AppRunner(app)
                 await r.setup()
                 runners.append(r)
-                await web.TCPSite(r, self._host, p).start()
+                await _listen(r, self._host, p)
             port_a = int(runners[0].addresses[0][1])
             port_b = int(runners[1].addresses[0][1])
             port_c = int(runners[2].addresses[0][1])
@@ -920,7 +938,7 @@ class Server:
             runner = web.AppRunner(root_app)
             await runner.setup()
             runners.append(runner)
-            await web.TCPSite(runner, self._host, port_a).start()
+            await _listen(runner, self._host, port_a)
             port_a = port_b = port_c = int(runner.addresses[0][1])
 
         else:  # separate_by == 'host'
@@ -934,7 +952,7 @@ class Server:
             runner = web.AppRunner(dispatch_app)
             await runner.setup()
             runners.append(runner)
-            await web.TCPSite(runner, self._host, port_a).start()
+            await _listen(runner, self._host, port_a)
             port_a = port_b = port_c = int(runner.addresses[0][1])
 
         roots = self._roots
